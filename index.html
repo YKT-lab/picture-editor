@@ -17,7 +17,10 @@
   href="./A5314FA8-0F77-4964-8365-8B16CC32A53F.png">
 <style>
 :root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#172033;background:#f5f7fb}
-*{box-sizing:border-box}html,body{width:100%;max-width:100%;overflow-x:hidden}body{margin:0;padding:22px;width:100%;max-width:1100px;margin-left:auto;margin-right:auto}
+*{box-sizing:border-box}
+.alternate-detect{display:inline-flex;align-items:center;width:auto;margin-top:8px;padding:6px 10px;border:1px solid #2563eb;border-radius:7px;background:#2563eb;color:#fff;font-size:12px;font-weight:600;cursor:pointer}
+.alternate-detect:disabled{border-color:#d1d5db;background:#eef0f3;color:#9ca3af;cursor:not-allowed}
+html,body{width:100%;max-width:100%;overflow-x:hidden}body{margin:0;padding:22px;width:100%;max-width:1100px;margin-left:auto;margin-right:auto}
 header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}
 h1{font-size:clamp(22px,4vw,32px);margin:0}p{color:#637083;margin:.5rem 0}
 main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,1fr);gap:16px;width:100%;min-width:0}main>*{min-width:0}
@@ -61,7 +64,6 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 <button class="secondary" id="detectAuto" type="button" disabled>自動で切り抜き</button>
 <button class="secondary" id="previewFirst" type="button" disabled>切り抜いた1枚目を見てみる</button>
 </div>
-<button class="secondary" id="detectUniform" type="button" disabled style="width:100%;margin-top:8px">うまくいかない場合（別方式で検出）</button>
 </div>
 <div><label>縦横比</label><select id="ratio"><option value="1">1:1（正方形）</option><option value="0.75">3:4（縦）</option><option value="1.333">4:3</option><option value="1.5">3:2</option><option value="1.777">16:9</option><option value="free">自由</option></select></div>
 <div class="note" id="dimensionInfo">元画像・切り抜き範囲のピクセル数を表示します。</div>
@@ -78,6 +80,7 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 </select>
 <button class="primary" id="runAction" type="button" disabled>実行</button>
 </div>
+<button class="alternate-detect" id="detectUniform" type="button" disabled>うまくいかない場合は別方式で検出</button>
 </div>
 <div id="status" aria-live="polite" style="font-size:13px;color:#536174"></div>
 <h3 style="margin:4px 0 0">処理結果（古い順）</h3>
@@ -89,7 +92,7 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 <script>
 const filesEl=document.querySelector('#files'),img=document.querySelector('#mainImg'),crop=document.querySelector('#crop'),preview=document.querySelector('#preview'),thumbs=document.querySelector('#thumbs'),ratioEl=document.querySelector('#ratio'),status=document.querySelector('#status'),resultsEl=document.querySelector('#results'),actionSelect=document.querySelector('#actionSelect'),runActionButton=document.querySelector('#runAction'),detectAutoButton=document.querySelector('#detectAuto'),detectUniformButton=document.querySelector('#detectUniform'),previewFirstButton=document.querySelector('#previewFirst'),clearAllButton=document.querySelector('#clearAll');
 // selectedItems は選択時の順序を保持し、items は表示・処理用の撮影日時順配列。
-let selectedItems=[],items=[],active=0,box={x:.2,y:.2,w:.6,h:.6},drag=null,display={x:0,y:0,w:0,h:0},cropInitialized=false,processedBlobs=[],resultUrls=[],selectionVersion=0;
+let selectedItems=[],items=[],active=0,box={x:.2,y:.2,w:.6,h:.6},drag=null,display={x:0,y:0,w:0,h:0},cropInitialized=false,standardDetectionSucceeded=false,processedBlobs=[],resultUrls=[],selectionVersion=0;
 function loadItem(i){active=i;img.onload=()=>{fit();if(!cropInitialized){setRatio();cropInitialized=true}else{drawCrop()}};img.src=items[i].url;[...thumbs.children].forEach((t,j)=>t.classList.toggle('active',j===i))}
 function isJpegFile(file){return file.type.toLowerCase()==='image/jpeg'||/\.jpe?g$/i.test(file.name)}
 function parseExifTimestamp(value){
@@ -137,7 +140,7 @@ function outputFileName(item,index){
 }
 function setActionAvailability(){
  const hasImages=items.length>0,hasResults=processedBlobs.length>0;
- detectAutoButton.disabled=!hasImages;detectUniformButton.disabled=!hasImages;previewFirstButton.disabled=!hasImages;clearAllButton.disabled=!hasImages&&!selectedItems.length&&!hasResults;
+ detectAutoButton.disabled=!hasImages;detectUniformButton.disabled=!hasImages||!standardDetectionSucceeded;previewFirstButton.disabled=!hasImages;clearAllButton.disabled=!hasImages&&!selectedItems.length&&!hasResults;
  actionSelect.querySelector('option[value="process"]').disabled=!hasImages;
  actionSelect.querySelector('option[value="preview"]').disabled=!hasImages;
  actionSelect.querySelector('option[value="saveAll"]').disabled=!hasResults;
@@ -152,7 +155,7 @@ function clearProcessedResults(){
 function clearAll(){
  selectionVersion++;selectedItems.forEach(item=>URL.revokeObjectURL(item.url));selectedItems=[];items=[];active=0;
  clearProcessedResults();thumbs.innerHTML='';resultsEl.innerHTML='';filesEl.value='';img.removeAttribute('src');img.style.width='';img.style.height='';img.style.left='';img.style.top='';crop.hidden=true;
- box={x:.2,y:.2,w:.6,h:.6};drag=null;cropInitialized=false;display={x:0,y:0,w:0,h:0};actionSelect.value='process';ratioEl.value='1';status.textContent='画像と処理結果をクリアしました。次の画像を選択できます。';setActionAvailability();
+ box={x:.2,y:.2,w:.6,h:.6};drag=null;cropInitialized=false;standardDetectionSucceeded=false;display={x:0,y:0,w:0,h:0};actionSelect.value='process';ratioEl.value='1';status.textContent='画像と処理結果をクリアしました。次の画像を選択できます。';setActionAvailability();
 }
 clearAllButton.onclick=clearAll;
 function fit(){const p=preview.getBoundingClientRect(),nw=img.naturalWidth,nh=img.naturalHeight;let s=Math.min((p.width-12)/nw,(p.height-12)/nh);display.w=nw*s;display.h=nh*s;display.x=(p.width-display.w)/2;display.y=(p.height-display.h)/2;img.style.width=display.w+'px';img.style.height=display.h+'px';img.style.position='absolute';img.style.left=display.x+'px';img.style.top=display.y+'px'}
@@ -162,7 +165,7 @@ function setRatio(){let r=ratioEl.value;if(r==='free')return;const ar=Number(r),
 filesEl.onchange=async()=>{
  const currentVersion=++selectionVersion;
  selectedItems.forEach(item=>URL.revokeObjectURL(item.url));
- selectedItems=[];items=[];thumbs.innerHTML='';clearProcessedResults();actionSelect.value='process';cropInitialized=false;
+ selectedItems=[];items=[];thumbs.innerHTML='';clearProcessedResults();actionSelect.value='process';cropInitialized=false;standardDetectionSucceeded=false;
  const selectedFiles=[...filesEl.files].filter(file=>file.type.startsWith('image/'));
  status.textContent='JPEGのEXIF撮影日時を確認して古い順に並べ替えています…';
  try{
@@ -752,11 +755,13 @@ async function detectWhiteRegion(useUniform=false){
 }
 async function runDetection(button,useUniform){
  if(button.disabled)return;
+ if(!useUniform)standardDetectionSucceeded=false;
  detectAutoButton.disabled=true;
  detectUniformButton.disabled=true;
  status.textContent=useUniform?'別方式で切り抜き範囲を解析しています…':'1枚目の切り抜き範囲を解析しています…';
  try{
   await detectWhiteRegion(useUniform);
+  if(!useUniform)standardDetectionSucceeded=true;
  }catch(e){
   status.textContent=e.message;
  }finally{
