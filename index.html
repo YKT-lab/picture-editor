@@ -206,9 +206,34 @@ async function detectCropBounds(image) {
 
   const data = ctx.getImageData(0, 0, w, h).data;
 
-  // 色を量子化して、多少の色むらを同じ色として扱う
+  // (side, d, p) を (x, y) へ変換
+  // side: "top" | "bottom" | "left" | "right"
+  // d: 端からの深さ（0 が最外周）
+  // p: 辺に沿った位置
+  function mapCoord(side, d, p) {
+    switch (side) {
+      case "top":
+        return { x: p, y: d };
+      case "bottom":
+        return { x: p, y: h - 1 - d };
+      case "left":
+        return { x: d, y: p };
+      case "right":
+        return { x: w - 1 - d, y: p };
+      default:
+        throw new Error(`Unknown side: ${side}`);
+    }
+  }
+
+  // 色を量子化（半透明ピクセルは別バケット [-1, -1, -1] に分離）
   function colorAt(x, y) {
     const i = (y * w + x) * 4;
+    const alpha = data[i + 3];
+
+    if (alpha < 128) {
+      return [-1, -1, -1];
+    }
+
     return [
       Math.round(data[i] / 24),
       Math.round(data[i + 1] / 24),
@@ -216,96 +241,67 @@ async function detectCropBounds(image) {
     ];
   }
 
-  function colorDistance(a, b) {
-    return Math.sqrt(
-      (a[0] - b[0]) ** 2 +
-      (a[1] - b[1]) ** 2 +
-      (a[2] - b[2]) ** 2
-    );
+  function colorDistanceSq(a, b) {
+    // 透過余白と不透明色は大きく離す
+    if (a[0] < 0 || b[0] < 0) {
+      return a[0] === b[0] ? 0 : Infinity;
+    }
+
+    const dr = a[0] - b[0];
+    const dg = a[1] - b[1];
+    const db = a[2] - b[2];
+    return dr * dr + dg * dg + db * db;
   }
 
   // 端の帯から最頻色を取得
   function getBaseColor(side) {
     const counts = new Map();
-
-    const length =
-      side === "top" || side === "bottom" ? w : h;
-
-    const depth =
-      Math.max(3, Math.round(Math.min(w, h) * 0.015));
+    const length = side === "top" || side === "bottom" ? w : h;
+    const depth = Math.min(
+      length === 0 ? 0 : Math.max(3, Math.round(Math.min(w, h) * 0.015)),
+      side === "top" || side === "bottom" ? h : w
+    );
 
     for (let d = 0; d < depth; d++) {
       for (let p = 0; p < length; p++) {
-        let x, y;
-
-        if (side === "top") {
-          x = p; y = d;
-        } else if (side === "bottom") {
-          x = p; y = h - 1 - d;
-        } else if (side === "left") {
-          x = d; y = p;
-        } else {
-          x = w - 1 - d; y = p;
-        }
-
+        const { x, y } = mapCoord(side, d, p);
         const c = colorAt(x, y);
         const key = c.join(",");
-
         counts.set(key, (counts.get(key) || 0) + 1);
       }
     }
 
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])[0]?.[0]
-      .split(",")
-      .map(Number);
+    const topEntry = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (!topEntry) return [0, 0, 0];
+
+    return topEntry[0].split(",").map(Number);
   }
 
-  // 一辺から境界を探索
+  // 一辺から境界を探索。境界が見つからない場合は 0 を返す
   function scanSide(side) {
     const base = getBaseColor(side);
-
-    const length =
-      side === "top" || side === "bottom" ? w : h;
-
-    const maxDepth =
-      side === "top" || side === "bottom" ? h : w;
+    const length = side === "top" || side === "bottom" ? w : h;
+    const maxDepth = side === "top" || side === "bottom" ? h : w;
 
     const minRun = Math.max(12, Math.round(length * 0.04));
     const persistence = Math.max(3, Math.round(maxDepth * 0.008));
-
-    const threshold = 2.5;
+    const thresholdSq = 2.5 ** 2;
 
     for (let d = 0; d < maxDepth - persistence; d++) {
-      let runs = [];
-
-      // その深さにある、基準色とは異なる連続領域を探す
+      const runs = [];
       let start = -1;
 
       for (let p = 0; p <= length; p++) {
         let different = false;
 
         if (p < length) {
-          let x, y;
-
-          if (side === "top") {
-            x = p; y = d;
-          } else if (side === "bottom") {
-            x = p; y = h - 1 - d;
-          } else if (side === "left") {
-            x = d; y = p;
-          } else {
-            x = w - 1 - d; y = p;
-          }
-
-          different = colorDistance(colorAt(x, y), base) > threshold;
+          const { x, y } = mapCoord(side, d, p);
+          different = colorDistanceSq(colorAt(x, y), base) > thresholdSq;
         }
 
         if (different && start < 0) {
           start = p;
-        }
-
-        if (!different && start >= 0) {
+        } else if (!different && start >= 0) {
           if (p - start >= minRun) {
             runs.push({ start, end: p - 1 });
           }
@@ -313,7 +309,6 @@ async function detectCropBounds(image) {
         }
       }
 
-      // 十分な長さの領域が、内側にも続くか確認
       for (const run of runs) {
         let stable = true;
 
@@ -321,19 +316,8 @@ async function detectCropBounds(image) {
           let count = 0;
 
           for (let p = run.start; p <= run.end; p++) {
-            let x, y;
-
-            if (side === "top") {
-              x = p; y = d + k;
-            } else if (side === "bottom") {
-              x = p; y = h - 1 - d - k;
-            } else if (side === "left") {
-              x = d + k; y = p;
-            } else {
-              x = w - 1 - d - k; y = p;
-            }
-
-            if (colorDistance(colorAt(x, y), base) > threshold) {
+            const { x, y } = mapCoord(side, d + k, p);
+            if (colorDistanceSq(colorAt(x, y), base) > thresholdSq) {
               count++;
             }
           }
@@ -350,7 +334,7 @@ async function detectCropBounds(image) {
       }
     }
 
-    return null;
+    return 0;
   }
 
   const top = scanSide("top");
@@ -358,23 +342,26 @@ async function detectCropBounds(image) {
   const left = scanSide("left");
   const right = scanSide("right");
 
-  // 4辺の境界がすべて見つからなければ切り抜かない
-  if ([top, bottom, left, right].some(v => v === null)) {
+  // 上下・左右を独立して判定
+  const hasVerticalMargin = top > 0 || bottom > 0;
+  const hasHorizontalMargin = left > 0 || right > 0;
+
+  // どちらの方向にも余白がなければ切り抜かない
+  if (!hasVerticalMargin && !hasHorizontalMargin) {
     return null;
   }
 
-  // 画像の外側に余白がない場合も切り抜かない
-  if (top <= 0 || left <= 0 ||
-      bottom <= 0 || right <= 0) {
+  // 検出した境界線より少し内側を切り抜く
+  const inset = Math.max(1, Math.round(Math.min(w, h) * 0.002));
+
+  const x1 = left > 0 ? left + inset : 0;
+  const y1 = top > 0 ? top + inset : 0;
+  const x2 = right > 0 ? w - right - inset : w;
+  const y2 = bottom > 0 ? h - bottom - inset : h;
+
+  if (x2 <= x1 || y2 <= y1) {
     return null;
   }
-
-  const x1 = left;
-  const y1 = top;
-  const x2 = w - right;
-  const y2 = h - bottom;
-
-  if (x2 <= x1 || y2 <= y1) return null;
 
   return {
     x: x1 / w,
@@ -383,7 +370,6 @@ async function detectCropBounds(image) {
     h: (y2 - y1) / h
   };
 }
-
 async function detectWhiteRegion(){
  if(!items.length)throw new Error('先に写真を選択してください。');
  const source=new Image();
