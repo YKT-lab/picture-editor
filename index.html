@@ -185,40 +185,221 @@ filesEl.onchange=async()=>{
  }catch(error){status.textContent='写真の読み込みに失敗しました: '+error.message}
 };
 ratioEl.onchange=setRatio;
+async function detectCropBounds(image) {
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(
+    1,
+    800 / Math.max(image.naturalWidth, image.naturalHeight)
+  );
+
+  const w = Math.round(image.naturalWidth * scale);
+  const h = Math.round(image.naturalHeight * scale);
+
+  canvas.width = w;
+  canvas.height = h;
+
+  const ctx = canvas.getContext("2d", {
+    willReadFrequently: true
+  });
+
+  ctx.drawImage(image, 0, 0, w, h);
+
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  // 色を量子化して、多少の色むらを同じ色として扱う
+  function colorAt(x, y) {
+    const i = (y * w + x) * 4;
+    return [
+      Math.round(data[i] / 24),
+      Math.round(data[i + 1] / 24),
+      Math.round(data[i + 2] / 24)
+    ];
+  }
+
+  function colorDistance(a, b) {
+    return Math.sqrt(
+      (a[0] - b[0]) ** 2 +
+      (a[1] - b[1]) ** 2 +
+      (a[2] - b[2]) ** 2
+    );
+  }
+
+  // 端の帯から最頻色を取得
+  function getBaseColor(side) {
+    const counts = new Map();
+
+    const length =
+      side === "top" || side === "bottom" ? w : h;
+
+    const depth =
+      Math.max(3, Math.round(Math.min(w, h) * 0.015));
+
+    for (let d = 0; d < depth; d++) {
+      for (let p = 0; p < length; p++) {
+        let x, y;
+
+        if (side === "top") {
+          x = p; y = d;
+        } else if (side === "bottom") {
+          x = p; y = h - 1 - d;
+        } else if (side === "left") {
+          x = d; y = p;
+        } else {
+          x = w - 1 - d; y = p;
+        }
+
+        const c = colorAt(x, y);
+        const key = c.join(",");
+
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+    }
+
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])[0]?.[0]
+      .split(",")
+      .map(Number);
+  }
+
+  // 一辺から境界を探索
+  function scanSide(side) {
+    const base = getBaseColor(side);
+
+    const length =
+      side === "top" || side === "bottom" ? w : h;
+
+    const maxDepth =
+      side === "top" || side === "bottom" ? h : w;
+
+    const minRun = Math.max(12, Math.round(length * 0.04));
+    const persistence = Math.max(3, Math.round(maxDepth * 0.008));
+
+    const threshold = 2.5;
+
+    for (let d = 0; d < maxDepth - persistence; d++) {
+      let runs = [];
+
+      // その深さにある、基準色とは異なる連続領域を探す
+      let start = -1;
+
+      for (let p = 0; p <= length; p++) {
+        let different = false;
+
+        if (p < length) {
+          let x, y;
+
+          if (side === "top") {
+            x = p; y = d;
+          } else if (side === "bottom") {
+            x = p; y = h - 1 - d;
+          } else if (side === "left") {
+            x = d; y = p;
+          } else {
+            x = w - 1 - d; y = p;
+          }
+
+          different = colorDistance(colorAt(x, y), base) > threshold;
+        }
+
+        if (different && start < 0) {
+          start = p;
+        }
+
+        if (!different && start >= 0) {
+          if (p - start >= minRun) {
+            runs.push({ start, end: p - 1 });
+          }
+          start = -1;
+        }
+      }
+
+      // 十分な長さの領域が、内側にも続くか確認
+      for (const run of runs) {
+        let stable = true;
+
+        for (let k = 1; k <= persistence; k++) {
+          let count = 0;
+
+          for (let p = run.start; p <= run.end; p++) {
+            let x, y;
+
+            if (side === "top") {
+              x = p; y = d + k;
+            } else if (side === "bottom") {
+              x = p; y = h - 1 - d - k;
+            } else if (side === "left") {
+              x = d + k; y = p;
+            } else {
+              x = w - 1 - d - k; y = p;
+            }
+
+            if (colorDistance(colorAt(x, y), base) > threshold) {
+              count++;
+            }
+          }
+
+          if (count / (run.end - run.start + 1) < 0.75) {
+            stable = false;
+            break;
+          }
+        }
+
+        if (stable) {
+          return d;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  const top = scanSide("top");
+  const bottom = scanSide("bottom");
+  const left = scanSide("left");
+  const right = scanSide("right");
+
+  // 4辺の境界がすべて見つからなければ切り抜かない
+  if ([top, bottom, left, right].some(v => v === null)) {
+    return null;
+  }
+
+  // 画像の外側に余白がない場合も切り抜かない
+  if (top <= 0 || left <= 0 ||
+      bottom <= 0 || right <= 0) {
+    return null;
+  }
+
+  const x1 = left;
+  const y1 = top;
+  const x2 = w - right;
+  const y2 = h - bottom;
+
+  if (x2 <= x1 || y2 <= y1) return null;
+
+  return {
+    x: x1 / w,
+    y: y1 / h,
+    w: (x2 - x1) / w,
+    h: (y2 - y1) / h
+  };
+}
+
 async function detectWhiteRegion(){
  if(!items.length)throw new Error('先に写真を選択してください。');
- const item=items[0],source=new Image();
- await new Promise((resolve,reject)=>{source.onload=resolve;source.onerror=()=>reject(new Error('1枚目を読み込めませんでした。'));source.src=item.url});
- const scale=Math.min(1,600/Math.max(source.naturalWidth,source.naturalHeight));
- const w=Math.max(1,Math.round(source.naturalWidth*scale)),h=Math.max(1,Math.round(source.naturalHeight*scale));
- const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
- const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(source,0,0,w,h);
- const pixels=ctx.getImageData(0,0,w,h).data,total=w*h,seen=new Uint8Array(total),queue=new Int32Array(total);
- const threshold=170;let best=null;
- for(let start=0;start<total;start++){
-  if(seen[start])continue;
-  const si=start*4,bright=(pixels[si]*299+pixels[si+1]*587+pixels[si+2]*114)/1000;
-  if(bright<threshold){seen[start]=1;continue}
-  let head=0,tail=0,minX=w,maxX=0,minY=h,maxY=0;
-  queue[tail++]=start;seen[start]=1;
-  while(head<tail){
-   const pos=queue[head++],x=pos%w,y=(pos/w)|0;
-   if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;
-   const neighbors=[x>0?pos-1:-1,x<w-1?pos+1:-1,y>0?pos-w:-1,y<h-1?pos+w:-1];
-   for(const n of neighbors){
-    if(n<0||seen[n])continue;seen[n]=1;const p=n*4;
-    if((pixels[p]*299+pixels[p+1]*587+pixels[p+2]*114)/1000>=threshold)queue[tail++]=n;
-   }
-  }
-  const touchesEdge=minX===0||minY===0||maxX===w-1||maxY===h-1;
-  const area=(maxX-minX+1)*(maxY-minY+1);
-  if(!touchesEdge&&(!best||tail>best.count))best={minX,maxX,minY,maxY,count:tail,area};
- }
- if(!best||best.count<Math.max(30,total*.002))throw new Error('白い領域を検出できませんでした。黒い背景と白い部分の境界がはっきりした画像を使うか、手動モードをお試しください。');
- const pad=1/Math.max(w,h),x=Math.max(0,best.minX/w-pad),y=Math.max(0,best.minY/h-pad),right=Math.min(1,(best.maxX+1)/w+pad),bottom=Math.min(1,(best.maxY+1)/h+pad);
- box={x,y,w:right-x,h:bottom-y};ratioEl.value='free';cropModeEl.value='auto';
+ const source=new Image();
+ await new Promise((resolve,reject)=>{
+  source.onload=resolve;
+  source.onerror=()=>reject(new Error('1枚目を読み込めませんでした。'));
+  source.src=items[0].url;
+ });
+ const detected=await detectCropBounds(source);
+ if(!detected)throw new Error('4辺すべての境界と外側の余白を確認できませんでした。手動モードをお試しください。');
+ box=detected;
+ ratioEl.value='free';
+ cropModeEl.value='auto';
  if(active!==0)loadItem(0);else drawCrop();
- cropInitialized=true;status.textContent='1枚目の白い領域を検出しました。枠を確認し、必要なら手動で微調整してください。';
+ cropInitialized=true;
+ status.textContent='1枚目の切り抜き範囲を検出しました。枠を確認し、必要なら手動で微調整してください。';
 }
 detectAutoButton.onclick=async()=>{detectAutoButton.disabled=true;status.textContent='1枚目の白い領域を解析しています…';try{await detectWhiteRegion()}catch(e){status.textContent=e.message}finally{setActionAvailability()}};
 cropModeEl.onchange=()=>{if(cropModeEl.value==='auto')detectAutoButton.click()};
