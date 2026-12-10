@@ -407,7 +407,7 @@ async function detectUniformCropBounds(image) {
     const maxDepth = horizontal ? h : w;
     const minRun = Math.max(12, Math.round(length * 0.04));
     const persistence = Math.max(3, Math.round(maxDepth * 0.008));
-    const minDominance = 0.82;
+    const minDominance = 0.92;
 
     for (let d = 0; d < maxDepth - persistence; d++) {
       const rowColors = new Array(length);
@@ -437,7 +437,7 @@ async function detectUniformCropBounds(image) {
             if (rowColors[p] === candidateColor) {
               matched++;
               runEnd = p;
-            } else if (p - runEnd > Math.max(2, Math.round(minRun * 0.03))) {
+            } else if (p - runEnd > Math.max(2, Math.round(minRun * 0.01))) {
               break;
             }
           }
