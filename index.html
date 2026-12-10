@@ -381,15 +381,7 @@ async function detectStructuralCropBounds(image) {
   const sourceHeight = image.naturalHeight || image.height;
   if (!sourceWidth || !sourceHeight) return null;
 
-  const maxSize = 800;
-  const minRunRatio = 0.05;
-  const persistenceRatio = 0.015;
-  const minDensity = 0.88;
-  const colorTolerance = 1.5;
-  const gapRatio = 0.015;
-  const insetRatio = 0.002;
-
-  const scale = Math.min(1, maxSize / Math.max(sourceWidth, sourceHeight));
+  const scale = Math.min(1, 800 / Math.max(sourceWidth, sourceHeight));
   const width = Math.max(1, Math.round(sourceWidth * scale));
   const height = Math.max(1, Math.round(sourceHeight * scale));
 
@@ -402,134 +394,116 @@ async function detectStructuralCropBounds(image) {
   ctx.drawImage(image, 0, 0, width, height);
   const pixels = ctx.getImageData(0, 0, width, height).data;
 
+  const COLOR_STEP = 24;
+  const COLOR_TOLERANCE = 1.5;
+  const MIN_DENSITY = 0.82;
+  const MIN_PERSISTENCE = Math.max(3, Math.round(Math.min(width, height) * 0.006));
+  const MAX_GAP_RATIO = 0.015;
+  const MIN_RUN_RATIO = 0.08;
+  const MAX_SCAN_RATIO = 0.45;
+
   function getColor(x, y) {
     const i = (y * width + x) * 4;
-    const alpha = pixels[i + 3] / 255;
-    if (alpha < 0.05) {
-      return { r: 0, g: 0, b: 0, a: 0, transparent: true };
-    }
-    return {
-      r: Math.round(pixels[i] / 24),
-      g: Math.round(pixels[i + 1] / 24),
-      b: Math.round(pixels[i + 2] / 24),
-      a: alpha,
-      transparent: false
-    };
+    if (pixels[i + 3] < 128) return null;
+    return [
+      Math.round(pixels[i] / COLOR_STEP),
+      Math.round(pixels[i + 1] / COLOR_STEP),
+      Math.round(pixels[i + 2] / COLOR_STEP)
+    ];
   }
 
-  function colorDistance(a, b) {
-    if (a.transparent || b.transparent) {
-      return a.transparent === b.transparent ? 0 : Infinity;
-    }
-    const dr = a.r - b.r;
-    const dg = a.g - b.g;
-    const db = a.b - b.b;
+  function distance(a, b) {
+    if (!a || !b) return Infinity;
+    const dr = a[0] - b[0];
+    const dg = a[1] - b[1];
+    const db = a[2] - b[2];
     return Math.sqrt(dr * dr + dg * dg + db * db);
-  }
-
-  function isSimilar(a, b) {
-    return colorDistance(a, b) <= colorTolerance;
   }
 
   function median(values) {
     if (!values.length) return null;
     const sorted = [...values].sort((a, b) => a - b);
-    const mid = Math.floor(sorted.length / 2);
+    const middle = Math.floor(sorted.length / 2);
     return sorted.length % 2
-      ? sorted[mid]
-      : (sorted[mid - 1] + sorted[mid]) / 2;
+      ? sorted[middle]
+      : (sorted[middle - 1] + sorted[middle]) / 2;
   }
 
-  function medianColor(colors) {
-    if (!colors.length) return null;
-    const transparentCount = colors.filter(c => c.transparent).length;
-    if (transparentCount > colors.length / 2) {
-      return { r: 0, g: 0, b: 0, a: 0, transparent: true };
-    }
-    const visible = colors.filter(c => !c.transparent);
-    if (!visible.length) return null;
-    return {
-      r: median(visible.map(c => c.r)),
-      g: median(visible.map(c => c.g)),
-      b: median(visible.map(c => c.b)),
-      a: median(visible.map(c => c.a)),
-      transparent: false
-    };
+  function representativeColor(colors) {
+    const valid = colors.filter(Boolean);
+    if (!valid.length) return null;
+    return [
+      median(valid.map(c => c[0])),
+      median(valid.map(c => c[1])),
+      median(valid.map(c => c[2]))
+    ];
   }
 
-  function getPoint(side, position, depth) {
+  const sides = [
+    { name: "top", length: width, maxDepth: Math.floor(height * MAX_SCAN_RATIO) },
+    { name: "bottom", length: width, maxDepth: Math.floor(height * MAX_SCAN_RATIO) },
+    { name: "left", length: height, maxDepth: Math.floor(width * MAX_SCAN_RATIO) },
+    { name: "right", length: height, maxDepth: Math.floor(width * MAX_SCAN_RATIO) }
+  ];
+
+  function point(side, position, depth) {
     if (side === "top") return [position, depth];
     if (side === "bottom") return [position, height - 1 - depth];
     if (side === "left") return [depth, position];
     return [width - 1 - depth, position];
   }
 
-  function getSideLength(side) {
-    return side === "top" || side === "bottom" ? width : height;
-  }
-
-  function getMaxDepth(side) {
-    return Math.floor(
-      (side === "top" || side === "bottom" ? height : width) * 0.45
-    );
-  }
-
-  function getDepthColors(side, depth) {
-    const colors = [];
-    const length = getSideLength(side);
-    for (let p = 0; p < length; p++) {
-      const [x, y] = getPoint(side, p, depth);
-      colors.push(getColor(x, y));
+  function getLine(side, depth) {
+    const line = new Array(side.length);
+    for (let p = 0; p < side.length; p++) {
+      const [x, y] = point(side.name, p, depth);
+      line[p] = getColor(x, y);
     }
-    return colors;
+    return line;
   }
 
-  function findDenseRuns(side, depth) {
-    const colors = getDepthColors(side, depth);
-    const length = colors.length;
-    const minRun = Math.max(3, Math.floor(length * minRunRatio));
-    const maxGap = Math.max(1, Math.floor(length * gapRatio));
+  // 1本の走査線から、密度の高い同色区間を抽出する。
+  function findRuns(line) {
     const runs = [];
+    const minLength = Math.max(12, Math.floor(line.length * MIN_RUN_RATIO));
+    const maxGap = Math.max(1, Math.floor(line.length * MAX_GAP_RATIO));
 
     let start = -1;
     let lastMatch = -1;
     let gap = 0;
     let samples = [];
 
-    function finishRun() {
+    function finish() {
       if (start < 0 || lastMatch < start) return;
-      const segment = samples;
-      const representative = medianColor(segment);
-      if (!representative) return;
-      const density = segment.filter(c => isSimilar(c, representative)).length /
-        Math.max(1, segment.length);
-      const runLength = lastMatch - start + 1;
-      if (runLength >= minRun && density >= minDensity) {
-        runs.push({
-          start,
-          end: lastMatch,
-          length: runLength,
-          color: representative,
-          density
-        });
+      const color = representativeColor(samples);
+      if (!color) return;
+
+      const matching = samples.filter(c =>
+        distance(c, color) <= COLOR_TOLERANCE
+      ).length;
+      const density = matching / samples.length;
+      const length = lastMatch - start + 1;
+
+      if (length >= minLength && density >= MIN_DENSITY) {
+        runs.push({ start, end: lastMatch, length, color, density });
       }
     }
 
-    for (let p = 0; p <= length; p++) {
-      const color = p < length ? colors[p] : null;
+    for (let p = 0; p <= line.length; p++) {
+      const color = p < line.length ? line[p] : null;
       const matches = color && (
-        start < 0 || isSimilar(color, medianColor(samples))
+        start < 0 || distance(color, representativeColor(samples)) <= COLOR_TOLERANCE
       );
 
       if (matches) {
         if (start < 0) start = p;
-        samples.push(color);
         lastMatch = p;
+        samples.push(color);
         gap = 0;
-      } else if (start >= 0 && p < length && gap < maxGap) {
+      } else if (start >= 0 && p < line.length && gap < maxGap) {
         gap++;
       } else {
-        finishRun();
+        finish();
         start = -1;
         lastMatch = -1;
         gap = 0;
@@ -544,100 +518,156 @@ async function detectStructuralCropBounds(image) {
     return runs;
   }
 
-  function evaluateCandidate(side, depth, run) {
-    const axisLength = side === "top" || side === "bottom" ? height : width;
-    const persistenceDepth = Math.max(
-      1,
-      Math.floor(axisLength * persistenceRatio)
+  // 候補色が深さ方向にも続き、境界位置が直線的かを評価する。
+  function evaluateRun(side, depth, run) {
+    const persistenceDepth = Math.min(
+      side.maxDepth,
+      depth + MIN_PERSISTENCE
     );
-    let matches = 0;
     let total = 0;
+    let matching = 0;
+    const starts = [];
+    const ends = [];
 
-    for (let d = depth + 1; d <= Math.min(
-      depth + persistenceDepth, getMaxDepth(side)
-    ); d++) {
-      const colors = getDepthColors(side, d);
+    for (let d = depth; d <= persistenceDepth; d++) {
+      const line = getLine(side, d);
+      let first = -1;
+      let last = -1;
+      let count = 0;
+
       for (let p = run.start; p <= run.end; p++) {
         total++;
-        if (isSimilar(colors[p], run.color)) matches++;
+        if (distance(line[p], run.color) <= COLOR_TOLERANCE) {
+          matching++;
+          count++;
+          if (first < 0) first = p;
+          last = p;
+        }
       }
+
+      if (count / Math.max(1, run.length) < MIN_DENSITY) {
+        return null;
+      }
+      starts.push(first);
+      ends.push(last);
     }
-    const persistence = total ? matches / total : 0;
 
-    const outsideDepth = Math.max(0, depth - 1);
-    const insideDepth = Math.min(depth + 1, getMaxDepth(side));
-    const outside = medianColor(
-      getDepthColors(side, outsideDepth).slice(run.start, run.end + 1)
-    );
-    const inside = medianColor(
-      getDepthColors(side, insideDepth).slice(run.start, run.end + 1)
-    );
-    const transition = outside && inside
-      ? Math.min(1, colorDistance(outside, inside) / 8)
-      : 0;
-
-    // 密度・持続性・境界色差を別々に評価する。
-    const widthScore = run.length / getSideLength(side);
+    const persistence = total ? matching / total : 0;
+    const startVariance = median(starts.map(v => Math.abs(v - median(starts)))) || 0;
+    const endVariance = median(ends.map(v => Math.abs(v - median(ends)))) || 0;
+    const straightness = 1 / (1 + (startVariance + endVariance) / 2);
     const score =
       Math.pow(run.density, 2) *
       Math.pow(persistence, 2) *
-      Math.sqrt(widthScore) *
-      (0.5 + transition * 0.5);
+      Math.sqrt(run.length / side.length) *
+      straightness;
 
-    return { side, depth, run, persistence, transition, score };
+    return {
+      side: side.name,
+      depth,
+      color: run.color,
+      run,
+      persistence,
+      straightness,
+      score
+    };
   }
 
-  const sides = ["top", "bottom", "left", "right"];
-  const bestBySide = {};
+  // 各辺の外端から内側へ進み、最初に成立した有力候補を採用する。
+  function firstCandidate(side) {
+    for (let depth = 0; depth <= side.maxDepth - MIN_PERSISTENCE; depth++) {
+      const line = getLine(side, depth);
+      const runs = findRuns(line)
+        .map(run => evaluateRun(side, depth, run))
+        .filter(Boolean)
+        .sort((a, b) => b.score - a.score);
+
+      if (runs.length) return runs[0];
+    }
+    return null;
+  }
+
+  const candidates = sides.map(side => firstCandidate(side)).filter(Boolean);
+  if (candidates.length < 2) return null;
+
+  // 4辺の候補を色でグループ化し、辺ごとに異なる基準色を使わない。
+  const colorGroups = [];
+  for (const candidate of candidates) {
+    let group = colorGroups.find(g =>
+      distance(g.color, candidate.color) <= COLOR_TOLERANCE
+    );
+    if (!group) {
+      group = { color: candidate.color, candidates: [] };
+      colorGroups.push(group);
+    }
+    group.candidates.push(candidate);
+  }
+
+  for (const group of colorGroups) {
+    const sideCount = new Set(group.candidates.map(c => c.side)).size;
+    const quality = group.candidates.reduce((sum, c) => sum + c.score, 0);
+    group.sideCount = sideCount;
+    group.score = sideCount * 2 + quality;
+  }
+
+  colorGroups.sort((a, b) => b.score - a.score);
+  const bestGroup = colorGroups[0];
+
+  // 共通色が複数の辺で支持されない場合は誤検出として扱う。
+  if (!bestGroup || bestGroup.sideCount < 2) return null;
+  const referenceColor = bestGroup.color;
+
+  // 共通色だけを使って4辺を再評価する。別色へのフォールバックは禁止。
+  const boundaries = { top: 0, bottom: 0, left: 0, right: 0 };
+  const confirmedSides = new Set();
 
   for (const side of sides) {
-    let best = null;
-    const maxDepth = getMaxDepth(side);
-    for (let depth = 0; depth < maxDepth; depth++) {
-      for (const run of findDenseRuns(side, depth)) {
-        const candidate = evaluateCandidate(side, depth, run);
-        if (candidate.persistence < 0.7) continue;
-        if (!best || candidate.score > best.score) best = candidate;
+    for (let depth = 0; depth <= side.maxDepth - MIN_PERSISTENCE; depth++) {
+      const matchingRuns = findRuns(getLine(side, depth))
+        .filter(run => distance(run.color, referenceColor) <= COLOR_TOLERANCE)
+        .map(run => evaluateRun(side, depth, run))
+        .filter(Boolean)
+        .sort((a, b) => b.score - a.score);
+
+      if (matchingRuns.length) {
+        boundaries[side.name] = depth + 1;
+        confirmedSides.add(side.name);
+        break;
       }
     }
-    bestBySide[side] = best;
   }
 
-  const top = bestBySide.top;
-  const bottom = bestBySide.bottom;
-  const left = bestBySide.left;
-  const right = bestBySide.right;
+  // 最終矩形も、共通色を確認できた辺だけから構成する。
+  if (confirmedSides.size < 2) return null;
 
-  let x1 = left ? left.depth : 0;
-  let y1 = top ? top.depth : 0;
-  let x2 = right ? width - right.depth : width;
-  let y2 = bottom ? height - bottom.depth : height;
+  const left = boundaries.left;
+  const top = boundaries.top;
+  const right = width - boundaries.right;
+  const bottom = height - boundaries.bottom;
 
   if (
-    x2 <= x1 || y2 <= y1 ||
-    x2 - x1 < width * 0.1 ||
-    y2 - y1 < height * 0.1
+    right <= left || bottom <= top ||
+    right - left < width * 0.1 ||
+    bottom - top < height * 0.1
   ) return null;
 
-  if (top && bottom && top.depth + bottom.depth >= height * 0.9) return null;
-  if (left && right && left.depth + right.depth >= width * 0.9) return null;
+  // 4辺すべてが検出された場合、矩形全体のサイズ・位置を検証する。
+  if (confirmedSides.size === 4) {
+    const cropRatio = (right - left) / (bottom - top);
+    const imageRatio = width / height;
+    if (
+      cropRatio < imageRatio * 0.15 ||
+      cropRatio > imageRatio * 6
+    ) return null;
+  }
 
-  const insetX = Math.round(width * insetRatio);
-  const insetY = Math.round(height * insetRatio);
-  x1 = Math.min(x2 - 1, x1 + insetX);
-  y1 = Math.min(y2 - 1, y1 + insetY);
-  x2 = Math.max(x1 + 1, x2 - insetX);
-  y2 = Math.max(y1 + 1, y2 - insetY);
-
-  // 既存アプリのboxと同じ0〜1の比率座標で返す。
   return {
-    x: x1 / width,
-    y: y1 / height,
-    w: (x2 - x1) / width,
-    h: (y2 - y1) / height
+    x: left / width,
+    y: top / height,
+    w: (right - left) / width,
+    h: (bottom - top) / height
   };
 }
-
 async function detectWhiteRegion(useUniform=false){
  if(!items.length)throw new Error('先に写真を選択してください。');
  const source=new Image();
