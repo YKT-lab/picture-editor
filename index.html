@@ -55,7 +55,7 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 <div id="thumbs"></div>
 </section>
 <section class="panel controls">
-<div><label for="cropMode">切り抜き方法</label><select id="cropMode"><option value="manual">手動で範囲を指定</option><option value="auto">1枚目から白い領域を自動検出</option></select></div>
+<div><label for="cropMode">切り抜き方法</label><select id="cropMode"><option value="manual">手動で範囲を指定</option><option value="auto">従来の自動検出</option><option value="uniform">均一領域から自動検出</option></select></div>
 <div class="row">
 <button class="secondary" id="detectAuto" type="button" disabled>1枚目から自動検出</button>
 <button class="secondary" id="previewFirst" type="button" disabled>切り抜いた1枚目を見てみる</button>
@@ -370,6 +370,129 @@ async function detectCropBounds(image) {
     h: (y2 - y1) / h
   };
 }
+
+async function detectUniformCropBounds(image) {
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 800 / Math.max(image.naturalWidth, image.naturalHeight));
+  const w = Math.round(image.naturalWidth * scale);
+  const h = Math.round(image.naturalHeight * scale);
+  canvas.width = w;
+  canvas.height = h;
+
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(image, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  function mapCoord(side, d, p) {
+    if (side === "top") return { x: p, y: d };
+    if (side === "bottom") return { x: p, y: h - 1 - d };
+    if (side === "left") return { x: d, y: p };
+    return { x: w - 1 - d, y: p };
+  }
+
+  function colorAt(x, y) {
+    const i = (y * w + x) * 4;
+    if (data[i + 3] < 128) return "transparent";
+    return [
+      Math.round(data[i] / 24),
+      Math.round(data[i + 1] / 24),
+      Math.round(data[i + 2] / 24)
+    ].join(",");
+  }
+
+  // 各深さで、同じ色が連続して密集する区間を探す
+  function scanSide(side) {
+    const horizontal = side === "top" || side === "bottom";
+    const length = horizontal ? w : h;
+    const maxDepth = horizontal ? h : w;
+    const minRun = Math.max(12, Math.round(length * 0.04));
+    const persistence = Math.max(3, Math.round(maxDepth * 0.008));
+    const minDominance = 0.82;
+
+    for (let d = 0; d < maxDepth - persistence; d++) {
+      const rowColors = new Array(length);
+
+      for (let p = 0; p < length; p++) {
+        const { x, y } = mapCoord(side, d, p);
+        rowColors[p] = colorAt(x, y);
+      }
+
+      // 色の連続区間を作り、量子化誤差を吸収するため短い隙間を許容
+      let start = 0;
+      while (start < length) {
+        const counts = new Map();
+        const sampleEnd = Math.min(length, start + minRun);
+        for (let p = start; p < sampleEnd; p++) {
+          const key = rowColors[p];
+          counts.set(key, (counts.get(key) || 0) + 1);
+        }
+
+        const dominant = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+        if (dominant && dominant[1] / (sampleEnd - start) >= minDominance) {
+          const candidateColor = dominant[0];
+          let runEnd = start;
+          let matched = 0;
+
+          for (let p = start; p < length; p++) {
+            if (rowColors[p] === candidateColor) {
+              matched++;
+              runEnd = p;
+            } else if (p - runEnd > Math.max(2, Math.round(minRun * 0.03))) {
+              break;
+            }
+          }
+
+          if (runEnd - start + 1 >= minRun) {
+            // 同じ区間が内側にも続くかを2次元で確認
+            let stable = true;
+            for (let k = 1; k <= persistence; k++) {
+              let count = 0;
+              for (let p = start; p <= runEnd; p++) {
+                const { x, y } = mapCoord(side, d + k, p);
+                if (colorAt(x, y) === candidateColor) count++;
+              }
+              if (count / (runEnd - start + 1) < minDominance) {
+                stable = false;
+                break;
+              }
+            }
+
+            if (stable) return d;
+          }
+        }
+
+        start += Math.max(1, Math.floor(minRun / 4));
+      }
+    }
+
+    return 0;
+  }
+
+  const top = scanSide("top");
+  const bottom = scanSide("bottom");
+  const left = scanSide("left");
+  const right = scanSide("right");
+
+  const hasVerticalMargin = top > 0 || bottom > 0;
+  const hasHorizontalMargin = left > 0 || right > 0;
+  if (!hasVerticalMargin && !hasHorizontalMargin) return null;
+
+  const inset = Math.max(1, Math.round(Math.min(w, h) * 0.002));
+  const x1 = left > 0 ? left + inset : 0;
+  const y1 = top > 0 ? top + inset : 0;
+  const x2 = right > 0 ? w - right - inset : w;
+  const y2 = bottom > 0 ? h - bottom - inset : h;
+
+  if (x2 <= x1 || y2 <= y1) return null;
+
+  return {
+    x: x1 / w,
+    y: y1 / h,
+    w: (x2 - x1) / w,
+    h: (y2 - y1) / h
+  };
+}
+
 async function detectWhiteRegion(){
  if(!items.length)throw new Error('先に写真を選択してください。');
  const source=new Image();
@@ -378,17 +501,17 @@ async function detectWhiteRegion(){
   source.onerror=()=>reject(new Error('1枚目を読み込めませんでした。'));
   source.src=items[0].url;
  });
- const detected=await detectCropBounds(source);
- if(!detected)throw new Error('4辺すべての境界と外側の余白を確認できませんでした。手動モードをお試しください。');
+ const detected=cropModeEl.value==='uniform'?await detectUniformCropBounds(source):await detectCropBounds(source);
+ if(!detected)throw new Error('切り抜き境界を十分に検出できませんでした。手動モードをお試しください。');
  box=detected;
  ratioEl.value='free';
- cropModeEl.value='auto';
+ cropModeEl.value=cropModeEl.value==='uniform'?'uniform':'auto';
  if(active!==0)loadItem(0);else drawCrop();
  cropInitialized=true;
  status.textContent='1枚目の切り抜き範囲を検出しました。枠を確認し、必要なら手動で微調整してください。';
 }
 detectAutoButton.onclick=async()=>{detectAutoButton.disabled=true;status.textContent='1枚目の白い領域を解析しています…';try{await detectWhiteRegion()}catch(e){status.textContent=e.message}finally{setActionAvailability()}};
-cropModeEl.onchange=()=>{if(cropModeEl.value==='auto')detectAutoButton.click()};
+cropModeEl.onchange=()=>{if(cropModeEl.value==='auto'||cropModeEl.value==='uniform')detectAutoButton.click()};
 previewFirstButton.onclick=()=>previewCurrentImage(0);
 function pointer(e){const r=preview.getBoundingClientRect();return{x:(e.clientX-r.left-display.x)/display.w,y:(e.clientY-r.top-display.y)/display.h}}
 crop.addEventListener('pointerdown',e=>{e.preventDefault();crop.setPointerCapture(e.pointerId);let p=pointer(e),isHandle=e.target.classList.contains('handle');drag={isHandle,start:p,box:{...box}}});
