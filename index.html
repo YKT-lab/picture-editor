@@ -55,10 +55,13 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 <div id="thumbs"></div>
 </section>
 <section class="panel controls">
-<div><label for="cropMode">切り抜き方法</label><select id="cropMode"><option value="manual">手動で範囲を指定</option><option value="auto">従来の自動検出</option><option value="uniform">均一領域から自動検出</option></select></div>
+<div>
+<label>切り抜き範囲の自動検出</label>
 <div class="row">
-<button class="secondary" id="detectAuto" type="button" disabled>1枚目から自動検出</button>
+<button class="secondary" id="detectAuto" type="button" disabled>自動で切り抜き</button>
 <button class="secondary" id="previewFirst" type="button" disabled>切り抜いた1枚目を見てみる</button>
+</div>
+<button class="secondary" id="detectUniform" type="button" disabled style="width:100%;margin-top:8px">うまくいかない場合（別方式で検出）</button>
 </div>
 <div><label>縦横比</label><select id="ratio"><option value="1">1:1（正方形）</option><option value="0.75">3:4（縦）</option><option value="1.333">4:3</option><option value="1.5">3:2</option><option value="1.777">16:9</option><option value="free">自由</option></select></div>
 <div class="note" id="dimensionInfo">元画像・切り抜き範囲のピクセル数を表示します。</div>
@@ -84,7 +87,7 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 <script src="https://cdn.jsdelivr.net/npm/exifr/dist/lite.umd.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
 <script>
-const filesEl=document.querySelector('#files'),img=document.querySelector('#mainImg'),crop=document.querySelector('#crop'),preview=document.querySelector('#preview'),thumbs=document.querySelector('#thumbs'),ratioEl=document.querySelector('#ratio'),status=document.querySelector('#status'),resultsEl=document.querySelector('#results'),actionSelect=document.querySelector('#actionSelect'),runActionButton=document.querySelector('#runAction'),cropModeEl=document.querySelector('#cropMode'),detectAutoButton=document.querySelector('#detectAuto'),previewFirstButton=document.querySelector('#previewFirst'),clearAllButton=document.querySelector('#clearAll');
+const filesEl=document.querySelector('#files'),img=document.querySelector('#mainImg'),crop=document.querySelector('#crop'),preview=document.querySelector('#preview'),thumbs=document.querySelector('#thumbs'),ratioEl=document.querySelector('#ratio'),status=document.querySelector('#status'),resultsEl=document.querySelector('#results'),actionSelect=document.querySelector('#actionSelect'),runActionButton=document.querySelector('#runAction'),detectAutoButton=document.querySelector('#detectAuto'),detectUniformButton=document.querySelector('#detectUniform'),previewFirstButton=document.querySelector('#previewFirst'),clearAllButton=document.querySelector('#clearAll');
 // selectedItems は選択時の順序を保持し、items は表示・処理用の撮影日時順配列。
 let selectedItems=[],items=[],active=0,box={x:.2,y:.2,w:.6,h:.6},drag=null,display={x:0,y:0,w:0,h:0},cropInitialized=false,processedBlobs=[],resultUrls=[],selectionVersion=0;
 function loadItem(i){active=i;img.onload=()=>{fit();if(!cropInitialized){setRatio();cropInitialized=true}else{drawCrop()}};img.src=items[i].url;[...thumbs.children].forEach((t,j)=>t.classList.toggle('active',j===i))}
@@ -134,7 +137,7 @@ function outputFileName(item,index){
 }
 function setActionAvailability(){
  const hasImages=items.length>0,hasResults=processedBlobs.length>0;
- detectAutoButton.disabled=!hasImages;previewFirstButton.disabled=!hasImages;clearAllButton.disabled=!hasImages&&!selectedItems.length&&!hasResults;
+ detectAutoButton.disabled=!hasImages;detectUniformButton.disabled=!hasImages;previewFirstButton.disabled=!hasImages;clearAllButton.disabled=!hasImages&&!selectedItems.length&&!hasResults;
  actionSelect.querySelector('option[value="process"]').disabled=!hasImages;
  actionSelect.querySelector('option[value="preview"]').disabled=!hasImages;
  actionSelect.querySelector('option[value="saveAll"]').disabled=!hasResults;
@@ -149,7 +152,7 @@ function clearProcessedResults(){
 function clearAll(){
  selectionVersion++;selectedItems.forEach(item=>URL.revokeObjectURL(item.url));selectedItems=[];items=[];active=0;
  clearProcessedResults();thumbs.innerHTML='';resultsEl.innerHTML='';filesEl.value='';img.removeAttribute('src');img.style.width='';img.style.height='';img.style.left='';img.style.top='';crop.hidden=true;
- box={x:.2,y:.2,w:.6,h:.6};drag=null;cropInitialized=false;display={x:0,y:0,w:0,h:0};actionSelect.value='process';cropModeEl.value='manual';ratioEl.value='1';status.textContent='画像と処理結果をクリアしました。次の画像を選択できます。';setActionAvailability();
+ box={x:.2,y:.2,w:.6,h:.6};drag=null;cropInitialized=false;display={x:0,y:0,w:0,h:0};actionSelect.value='process';ratioEl.value='1';status.textContent='画像と処理結果をクリアしました。次の画像を選択できます。';setActionAvailability();
 }
 clearAllButton.onclick=clearAll;
 function fit(){const p=preview.getBoundingClientRect(),nw=img.naturalWidth,nh=img.naturalHeight;let s=Math.min((p.width-12)/nw,(p.height-12)/nh);display.w=nw*s;display.h=nh*s;display.x=(p.width-display.w)/2;display.y=(p.height-display.h)/2;img.style.width=display.w+'px';img.style.height=display.h+'px';img.style.position='absolute';img.style.left=display.x+'px';img.style.top=display.y+'px'}
@@ -727,7 +730,7 @@ async function detectUniformCropBounds(image) {
   };
 }
 
-async function detectWhiteRegion(){
+async function detectWhiteRegion(useUniform=false){
  if(!items.length)throw new Error('先に写真を選択してください。');
  const source=new Image();
  await new Promise((resolve,reject)=>{
@@ -735,17 +738,33 @@ async function detectWhiteRegion(){
   source.onerror=()=>reject(new Error('1枚目を読み込めませんでした。'));
   source.src=items[0].url;
  });
- const detected=cropModeEl.value==='uniform'?await detectUniformCropBounds(source):await detectCropBounds(source);
- if(!detected)throw new Error('切り抜き境界を十分に検出できませんでした。手動モードをお試しください。');
+ const detected=useUniform
+  ?await detectUniformCropBounds(source)
+  :await detectCropBounds(source);
+ if(!detected)throw new Error('切り抜き境界を十分に検出できませんでした。手動で範囲を指定してください。');
  box=detected;
  ratioEl.value='free';
- cropModeEl.value=cropModeEl.value==='uniform'?'uniform':'auto';
  if(active!==0)loadItem(0);else drawCrop();
  cropInitialized=true;
- status.textContent='1枚目の切り抜き範囲を検出しました。枠を確認し、必要なら手動で微調整してください。';
+ status.textContent=useUniform
+  ?'別方式で1枚目の切り抜き範囲を検出しました。枠を確認し、必要なら手動で微調整してください。'
+  :'1枚目の切り抜き範囲を検出しました。枠を確認し、必要なら手動で微調整してください。';
 }
-detectAutoButton.onclick=async()=>{detectAutoButton.disabled=true;status.textContent='1枚目の白い領域を解析しています…';try{await detectWhiteRegion()}catch(e){status.textContent=e.message}finally{setActionAvailability()}};
-cropModeEl.onchange=()=>{if(cropModeEl.value==='auto'||cropModeEl.value==='uniform')detectAutoButton.click()};
+async function runDetection(button,useUniform){
+ if(button.disabled)return;
+ detectAutoButton.disabled=true;
+ detectUniformButton.disabled=true;
+ status.textContent=useUniform?'別方式で切り抜き範囲を解析しています…':'1枚目の切り抜き範囲を解析しています…';
+ try{
+  await detectWhiteRegion(useUniform);
+ }catch(e){
+  status.textContent=e.message;
+ }finally{
+  setActionAvailability();
+ }
+}
+detectAutoButton.onclick=()=>runDetection(detectAutoButton,false);
+detectUniformButton.onclick=()=>runDetection(detectUniformButton,true);
 previewFirstButton.onclick=()=>previewCurrentImage(0);
 function pointer(e){const r=preview.getBoundingClientRect();return{x:(e.clientX-r.left-display.x)/display.w,y:(e.clientY-r.top-display.y)/display.h}}
 crop.addEventListener('pointerdown',e=>{e.preventDefault();crop.setPointerCapture(e.pointerId);let p=pointer(e),isHandle=e.target.classList.contains('handle');drag={isHandle,start:p,box:{...box}}});
