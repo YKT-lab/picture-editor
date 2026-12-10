@@ -59,11 +59,12 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 </section>
 <section class="panel controls">
 <div>
-<label>切り抜き範囲の自動検出</label>
+<label>切り抜き範囲の検出</label>
 <div class="row">
 <button class="secondary" id="detectAuto" type="button" disabled>自動で切り抜き</button>
 <button class="secondary" id="previewFirst" type="button" disabled>切り抜いた1枚目を見てみる</button>
 </div>
+<button class="alternate-detect" id="detectUniform" type="button" disabled>うまくいかない場合は別方式で検出</button>
 </div>
 <div><label>縦横比</label><select id="ratio"><option value="1">1:1（正方形）</option><option value="0.75">3:4（縦）</option><option value="1.333">4:3</option><option value="1.5">3:2</option><option value="1.777">16:9</option><option value="free">自由</option></select></div>
 <div class="note" id="dimensionInfo">元画像・切り抜き範囲のピクセル数を表示します。</div>
@@ -79,8 +80,6 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 <option value="savePdf" disabled>PDFで保存</option>
 </select>
 <button class="primary" id="runAction" type="button" disabled>実行</button>
-</div>
-<button class="alternate-detect" id="detectUniform" type="button" disabled>うまくいかない場合は別方式で検出</button>
 </div>
 <div id="status" aria-live="polite" style="font-size:13px;color:#536174"></div>
 <h3 style="margin:4px 0 0">処理結果（古い順）</h3>
