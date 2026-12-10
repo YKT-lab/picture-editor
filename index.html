@@ -42,7 +42,12 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 </head>
 <body>
 <header><div><h1>▣ 一括切り抜きツール</h1><p>1枚目で範囲を決め、同じ比率・位置でほかの写真も切り抜きます。</p></div></header>
-<div class="panel" style="margin-bottom:16px"><label for="files">写真を選択（複数可）</label><input id="files" type="file" accept="image/*" multiple></div>
+<div class="panel" style="margin-bottom:16px">
+<div class="row">
+<div><label for="files">写真を選択（複数可）</label><input id="files" type="file" accept="image/*" multiple></div>
+<div style="display:flex;align-items:end"><button class="secondary" id="clearAll" type="button" style="width:100%">クリア</button></div>
+</div>
+</div>
 <main>
 <section class="panel">
 <h3 style="margin-top:0">切り取り範囲を調整</h3>
@@ -50,6 +55,11 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 <div id="thumbs"></div>
 </section>
 <section class="panel controls">
+<div><label for="cropMode">切り抜き方法</label><select id="cropMode"><option value="manual">手動で範囲を指定</option><option value="auto">1枚目から白い領域を自動検出</option></select></div>
+<div class="row">
+<button class="secondary" id="detectAuto" type="button" disabled>1枚目から自動検出</button>
+<button class="secondary" id="previewFirst" type="button" disabled>切り抜いた1枚目を見てみる</button>
+</div>
 <div><label>縦横比</label><select id="ratio"><option value="1">1:1（正方形）</option><option value="0.75">3:4（縦）</option><option value="1.333">4:3</option><option value="1.5">3:2</option><option value="1.777">16:9</option><option value="free">自由</option></select></div>
 <div class="note" id="dimensionInfo">元画像・切り抜き範囲のピクセル数を表示します。</div>
 <div class="note">出力サイズは切り抜き範囲の実寸に自動設定します。元画像のピクセルを維持し、拡大・縮小は行いません。画像ごとの元解像度が異なる場合は、出力寸法も画像ごとに異なります。</div>
@@ -74,7 +84,7 @@ button{font:inherit;border:0;border-radius:12px;padding:13px 16px;cursor:pointer
 <script src="https://cdn.jsdelivr.net/npm/exifr/dist/lite.umd.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
 <script>
-const filesEl=document.querySelector('#files'),img=document.querySelector('#mainImg'),crop=document.querySelector('#crop'),preview=document.querySelector('#preview'),thumbs=document.querySelector('#thumbs'),ratioEl=document.querySelector('#ratio'),status=document.querySelector('#status'),resultsEl=document.querySelector('#results'),actionSelect=document.querySelector('#actionSelect'),runActionButton=document.querySelector('#runAction');
+const filesEl=document.querySelector('#files'),img=document.querySelector('#mainImg'),crop=document.querySelector('#crop'),preview=document.querySelector('#preview'),thumbs=document.querySelector('#thumbs'),ratioEl=document.querySelector('#ratio'),status=document.querySelector('#status'),resultsEl=document.querySelector('#results'),actionSelect=document.querySelector('#actionSelect'),runActionButton=document.querySelector('#runAction'),cropModeEl=document.querySelector('#cropMode'),detectAutoButton=document.querySelector('#detectAuto'),previewFirstButton=document.querySelector('#previewFirst'),clearAllButton=document.querySelector('#clearAll');
 // selectedItems は選択時の順序を保持し、items は表示・処理用の撮影日時順配列。
 let selectedItems=[],items=[],active=0,box={x:.2,y:.2,w:.6,h:.6},drag=null,display={x:0,y:0,w:0,h:0},cropInitialized=false,processedBlobs=[],resultUrls=[],selectionVersion=0;
 function loadItem(i){active=i;img.onload=()=>{fit();if(!cropInitialized){setRatio();cropInitialized=true}else{drawCrop()}};img.src=items[i].url;[...thumbs.children].forEach((t,j)=>t.classList.toggle('active',j===i))}
@@ -124,6 +134,7 @@ function outputFileName(item,index){
 }
 function setActionAvailability(){
  const hasImages=items.length>0,hasResults=processedBlobs.length>0;
+ detectAutoButton.disabled=!hasImages;previewFirstButton.disabled=!hasImages;clearAllButton.disabled=!hasImages&&!selectedItems.length&&!hasResults;
  actionSelect.querySelector('option[value="process"]').disabled=!hasImages;
  actionSelect.querySelector('option[value="preview"]').disabled=!hasImages;
  actionSelect.querySelector('option[value="saveAll"]').disabled=!hasResults;
@@ -135,6 +146,12 @@ function clearProcessedResults(){
  resultUrls.forEach(url=>URL.revokeObjectURL(url));resultUrls=[];
  processedBlobs=[];resultsEl.innerHTML='';setActionAvailability();
 }
+function clearAll(){
+ selectionVersion++;selectedItems.forEach(item=>URL.revokeObjectURL(item.url));selectedItems=[];items=[];active=0;
+ clearProcessedResults();thumbs.innerHTML='';resultsEl.innerHTML='';filesEl.value='';img.removeAttribute('src');img.style.width='';img.style.height='';img.style.left='';img.style.top='';crop.hidden=true;
+ box={x:.2,y:.2,w:.6,h:.6};drag=null;cropInitialized=false;display={x:0,y:0,w:0,h:0};actionSelect.value='process';cropModeEl.value='manual';ratioEl.value='1';status.textContent='画像と処理結果をクリアしました。次の画像を選択できます。';setActionAvailability();
+}
+clearAllButton.onclick=clearAll;
 function fit(){const p=preview.getBoundingClientRect(),nw=img.naturalWidth,nh=img.naturalHeight;let s=Math.min((p.width-12)/nw,(p.height-12)/nh);display.w=nw*s;display.h=nh*s;display.x=(p.width-display.w)/2;display.y=(p.height-display.h)/2;img.style.width=display.w+'px';img.style.height=display.h+'px';img.style.position='absolute';img.style.left=display.x+'px';img.style.top=display.y+'px'}
 function drawCrop(){if(!img.naturalWidth)return;crop.hidden=false;crop.style.left=(display.x+box.x*display.w)+'px';crop.style.top=(display.y+box.y*display.h)+'px';crop.style.width=(box.w*display.w)+'px';crop.style.height=(box.h*display.h)+'px';updateDimensions()}
 function updateDimensions(){if(!img.naturalWidth)return;const sw=Math.max(1,Math.round(box.w*img.naturalWidth)),sh=Math.max(1,Math.round(box.h*img.naturalHeight));document.querySelector('#dimensionInfo').textContent=`元画像：${img.naturalWidth} × ${img.naturalHeight} px ／ 出力サイズ（実寸）：${sw} × ${sh} px`;}
@@ -168,6 +185,44 @@ filesEl.onchange=async()=>{
  }catch(error){status.textContent='写真の読み込みに失敗しました: '+error.message}
 };
 ratioEl.onchange=setRatio;
+async function detectWhiteRegion(){
+ if(!items.length)throw new Error('先に写真を選択してください。');
+ const item=items[0],source=new Image();
+ await new Promise((resolve,reject)=>{source.onload=resolve;source.onerror=()=>reject(new Error('1枚目を読み込めませんでした。'));source.src=item.url});
+ const scale=Math.min(1,600/Math.max(source.naturalWidth,source.naturalHeight));
+ const w=Math.max(1,Math.round(source.naturalWidth*scale)),h=Math.max(1,Math.round(source.naturalHeight*scale));
+ const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+ const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(source,0,0,w,h);
+ const pixels=ctx.getImageData(0,0,w,h).data,total=w*h,seen=new Uint8Array(total),queue=new Int32Array(total);
+ const threshold=170;let best=null;
+ for(let start=0;start<total;start++){
+  if(seen[start])continue;
+  const si=start*4,bright=(pixels[si]*299+pixels[si+1]*587+pixels[si+2]*114)/1000;
+  if(bright<threshold){seen[start]=1;continue}
+  let head=0,tail=0,minX=w,maxX=0,minY=h,maxY=0;
+  queue[tail++]=start;seen[start]=1;
+  while(head<tail){
+   const pos=queue[head++],x=pos%w,y=(pos/w)|0;
+   if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;
+   const neighbors=[x>0?pos-1:-1,x<w-1?pos+1:-1,y>0?pos-w:-1,y<h-1?pos+w:-1];
+   for(const n of neighbors){
+    if(n<0||seen[n])continue;seen[n]=1;const p=n*4;
+    if((pixels[p]*299+pixels[p+1]*587+pixels[p+2]*114)/1000>=threshold)queue[tail++]=n;
+   }
+  }
+  const touchesEdge=minX===0||minY===0||maxX===w-1||maxY===h-1;
+  const area=(maxX-minX+1)*(maxY-minY+1);
+  if(!touchesEdge&&(!best||tail>best.count))best={minX,maxX,minY,maxY,count:tail,area};
+ }
+ if(!best||best.count<Math.max(30,total*.002))throw new Error('白い領域を検出できませんでした。黒い背景と白い部分の境界がはっきりした画像を使うか、手動モードをお試しください。');
+ const pad=1/Math.max(w,h),x=Math.max(0,best.minX/w-pad),y=Math.max(0,best.minY/h-pad),right=Math.min(1,(best.maxX+1)/w+pad),bottom=Math.min(1,(best.maxY+1)/h+pad);
+ box={x,y,w:right-x,h:bottom-y};ratioEl.value='free';cropModeEl.value='auto';
+ if(active!==0)loadItem(0);else drawCrop();
+ cropInitialized=true;status.textContent='1枚目の白い領域を検出しました。枠を確認し、必要なら手動で微調整してください。';
+}
+detectAutoButton.onclick=async()=>{detectAutoButton.disabled=true;status.textContent='1枚目の白い領域を解析しています…';try{await detectWhiteRegion()}catch(e){status.textContent=e.message}finally{setActionAvailability()}};
+cropModeEl.onchange=()=>{if(cropModeEl.value==='auto')detectAutoButton.click()};
+previewFirstButton.onclick=()=>previewCurrentImage(0);
 function pointer(e){const r=preview.getBoundingClientRect();return{x:(e.clientX-r.left-display.x)/display.w,y:(e.clientY-r.top-display.y)/display.h}}
 crop.addEventListener('pointerdown',e=>{e.preventDefault();crop.setPointerCapture(e.pointerId);let p=pointer(e),isHandle=e.target.classList.contains('handle');drag={isHandle,start:p,box:{...box}}});
 crop.addEventListener('pointermove',e=>{if(!drag)return;let p=pointer(e),dx=p.x-drag.start.x,dy=p.y-drag.start.y;if(drag.isHandle){box.w=Math.max(.08,Math.min(1-drag.box.x,drag.box.w+dx));box.h=Math.max(.08,Math.min(1-drag.box.y,drag.box.h+dy));if(ratioEl.value!=='free'){let ar=Number(ratioEl.value),imageAR=img.naturalWidth/img.naturalHeight;box.h=box.w*imageAR/ar}}else{box.x=Math.max(0,Math.min(1-box.w,drag.box.x+dx));box.y=Math.max(0,Math.min(1-box.h,drag.box.y+dy))}drawCrop()});
@@ -175,9 +230,9 @@ crop.addEventListener('pointerup',()=>drag=null);crop.addEventListener('pointerc
 function makeCropCanvas(item,cropBox=box){return new Promise((resolve,reject)=>{let im=new Image();im.onload=()=>{item.naturalWidth=im.naturalWidth;item.naturalHeight=im.naturalHeight;const sx=cropBox.x*im.naturalWidth,sy=cropBox.y*im.naturalHeight,sw=cropBox.w*im.naturalWidth,sh=cropBox.h*im.naturalHeight;const width=Math.max(1,Math.round(sw)),height=Math.max(1,Math.round(sh));const c=document.createElement('canvas');c.width=width;c.height=height;const ctx=c.getContext('2d',{willReadFrequently:true});if(!ctx){reject(new Error('Canvasを初期化できませんでした'));return}ctx.drawImage(im,sx,sy,sw,sh,0,0,width,height);resolve(c)};im.onerror=()=>reject(new Error('画像を読み込めませんでした'));im.src=item.url})}
 async function makeCanvas(item,cropBox=box){const c=await makeCropCanvas(item,cropBox);return new Promise((resolve,reject)=>c.toBlob(blob=>blob?resolve(blob):reject(new Error('画像を書き出せませんでした')),'image/jpeg',.92))}
 let previewBlob=null;
-async function previewCurrentImage(){
+async function previewCurrentImage(targetIndex=active){
  if(!items.length){status.textContent='先に写真を選んでください';return}
- previewBlob=await makeCanvas(items[active]);
+ previewBlob=await makeCanvas(items[targetIndex]);
  let u=URL.createObjectURL(previewBlob);
  let old=document.querySelector('#previewModal');if(old)old.remove();
  let modal=document.createElement('div');modal.id='previewModal';
@@ -185,7 +240,7 @@ async function previewCurrentImage(){
  modal.innerHTML='<div style="background:white;border-radius:16px;padding:16px;max-width:95vw;max-height:90vh;overflow:auto;text-align:center"><h3>切り抜きプレビュー</h3><img src="'+u+'" style="max-width:80vw;max-height:60vh;display:block;margin:auto"><p><button id="savePreview" class="primary">写真に保存 / 共有</button> <button id="closePreview" class="secondary">閉じる</button></p><small>「写真に保存」が共有メニューに表示されます。</small></div>';
  document.body.append(modal);
  modal.querySelector('#closePreview').onclick=()=>{modal.remove();URL.revokeObjectURL(u)};
- modal.querySelector('#savePreview').onclick=()=>shareBlob(previewBlob,outputFileName(items[active],active));
+ modal.querySelector('#savePreview').onclick=()=>shareBlob(previewBlob,outputFileName(items[targetIndex],targetIndex));
 }
 async function shareBlob(blob,name){
  const file=new File([blob],name,{type:'image/jpeg'});
