@@ -741,9 +741,10 @@ async function detectStructuralCropBounds(image) {
   const sourceHeight = image.naturalHeight || image.height;
   if (!sourceWidth || !sourceHeight) return null;
 
-  const scale = Math.min(1, 800 / Math.max(sourceWidth, sourceHeight));
-  const width = Math.max(1, Math.round(sourceWidth * scale));
-  const height = Math.max(1, Math.round(sourceHeight * scale));
+  // 方式3は細い境界や小さなアイコンも検出できるよう、元画像の解像度で解析する。
+  // 大きな画像では処理時間・メモリ使用量が増えるが、検出精度を優先する。
+  const width = sourceWidth;
+  const height = sourceHeight;
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
