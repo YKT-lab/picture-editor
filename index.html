@@ -902,9 +902,20 @@ async function detectStructuralCropBounds(image, report = () => {}) {
     report({type:"failure",reason:"切り抜き面積が元画像の98.5%以上。意味のある余白を確認できない"});
     return null;
   }
+  // 方式1・2と同じく、検出した境界線から画像短辺の0.2%だけ内側へ寄せる。
+  // 解析画像と元画像は同じ倍率で縮小されているため、この補正率は元画像上でも一致する。
+  const inset=Math.max(1,Math.round(Math.min(width,height)*0.002));
+  const left=best.left+inset;
+  const top=best.top+inset;
+  const right=best.right-inset;
+  const bottom=best.bottom-inset;
+  if(right<=left||bottom<=top){
+    report({type:"failure",reason:"内側補正後の切り抜き範囲が小さすぎます"});
+    return null;
+  }
   const result={
-    x:best.left/width,y:best.top/height,
-    w:best.w/width,h:best.h/height
+    x:left/width,y:top/height,
+    w:(right-left)/width,h:(bottom-top)/height
   };
   report({
     type:"result",
